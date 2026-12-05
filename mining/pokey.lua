@@ -47,9 +47,11 @@ package.path = package.path .. ";/?;/?.lua;/?/init.lua;/squid/?;/squid/?.lua;/sq
 
 local INS = require("INS")
 local MINING = require("mining")
+local STORAGE = require("squid/turtle/storage")
 
 -- will instantiate in the startup function
 local nav
+local carried_storage
 local pokehole_map
 local chest_direction
 local hole_height
@@ -305,7 +307,7 @@ local function refuel(amount)
     local needed = amount
     if turtle.getFuelLevel() < needed then
         for n = 1, 16 do
-            if turtle.getItemCount(n) > 0 then
+            if turtle.getItemCount(n) > 0 and not STORAGE.isStorage(turtle.getItemDetail(n)) then
                 turtle.select(n)
                 if turtle.refuel(1) then
                     while turtle.getItemCount(n) > 0 and turtle.getFuelLevel() < turtle.getFuelLimit() do -- turtle.getFuelLevel() < needed
@@ -345,13 +347,8 @@ local function fuelCheck(minFuel, startup_check)
 end
 
 local function empty()
-    print("Emptying inventory")
-    for slot = 1, 16 do
-        if turtle.getItemDetail(slot) then
-            turtle.select(slot)
-            turtle.drop()
-        end
-    end
+    print("Emptying inventory and portable storage")
+    carried_storage.emptyHome(chest_direction)
 end
 
 local function getHomeShaftCoord(y)
@@ -389,11 +386,17 @@ end
 
 function returnAndEmpty()
     local saved_location = copyVector(nav.current_coord)
+    local saved_direction = nav.direction
     goHomeViaShaft()
-    fuelCheck(pokehole_map:estimateFuel())
+    local distance_home = math.abs(saved_location.x - nav.home_coord.x)
+        + math.abs(saved_location.y - nav.home_coord.y) + math.abs(saved_location.z - nav.home_coord.z)
+    -- Reserve enough to resume mining and still make another trip home.
+    local resume_fuel = pokehole_map:completed() and 0 or (distance_home * 2 + hole_height + 40)
+    fuelCheck(math.max(pokehole_map:estimateFuel(), resume_fuel))
     empty()
     if not pokehole_map:completed() then
         returnViaHomeShaft(saved_location)
+        nav:turnDir(saved_direction)
     else
         goHomeViaShaft()
     end
@@ -413,9 +416,15 @@ end
 
 local function startup()
     MINING.setFilter(requested_filter_name)
+    local storage_slots = 0
+    for slot = 1, 16 do
+        if STORAGE.isStorage(turtle.getItemDetail(slot)) then storage_slots = storage_slots + 1 end
+    end
+    if storage_slots > 14 then error("Leave at least two inventory slots available for mined items") end
     fuelCheck(MIN_STARTING_FUEL)
     -- Initialize INS/nav object
     nav = INS.INS:new()
+    carried_storage = STORAGE.new(nav)
 
     hole_top = requested_start_height or nav.home_coord.y
     HOLE_BOTTOM = requested_bottom_depth or DEFAULT_HOLE_BOTTOM
@@ -440,9 +449,20 @@ local function startup()
 end
 
 local function checkInventory()
-    if turtle.getItemDetail(16) then
+    -- Storage and home trips run between mining actions, never in nav callbacks.
+    local fuel = turtle.getFuelLevel()
+    if fuel ~= "unlimited" then
+        local home = nav.home_coord
+        local here = nav.current_coord
+        local reserve = math.abs(here.x - home.x) + math.abs(here.y - home.y)
+            + math.abs(here.z - home.z) + 20
+        if fuel < reserve and not refuel(reserve + hole_height + 20) then
+            returnAndEmpty()
+        end
+    end
+    if not STORAGE.hasSpace() then
         MINING.purgeInventory()
-        if turtle.getItemDetail(16) then
+        if not STORAGE.hasSpace() and not carried_storage.unload() then
             returnAndEmpty()
         end
     end
@@ -454,16 +474,22 @@ local function scan()
         return
     end
     MINING.scanDig()
-    checkInventory()
 end
 
 local function scanLayer()
     checkInventory()
-    nav:turnRight(4, scan)
+    for side = 1, 4 do
+        nav:turnRight()
+        scan()
+        checkInventory()
+    end
 end
 
 local function bedrockPlunger()
-    nav:down(5,scanLayer)
+    for step = 1, 5 do
+        nav:down()
+        scanLayer()
+    end
     while nav.current_coord.y ~= HOLE_BOTTOM do
         nav:up()
     end
@@ -475,11 +501,19 @@ local function doPokehole()
         if use_bedrock_plunge then
             bedrockPlunger()
         end
-        nav:up(hole_height, scanLayer)
+        for step = 1, hole_height do
+            nav:up()
+            scanLayer()
+        end
         MINING.scanDig("Up")
+        checkInventory()
     else
         MINING.scanDig("Up")
-        nav:down(hole_height, scanLayer)
+        checkInventory()
+        for step = 1, hole_height do
+            nav:down()
+            scanLayer()
+        end
         if use_bedrock_plunge then
             bedrockPlunger()
         end
@@ -496,21 +530,33 @@ local function minePokeHoles()
         -- Figure out if I'm closer to the bottom or top (AKA "Am I high")
         travelTo.y = (math.abs(nav.current_coord.y - hole_top) < math.abs(nav.current_coord.y - HOLE_BOTTOM)) and hole_top or HOLE_BOTTOM
 
-        -- Travel to the top or bottom of next pokehole
-        if nav.current_coord.y == HOLE_BOTTOM then
-            nav:goTo(travelTo,nil,function ()
-                MINING.scanDig("Down")
-            end)
-        else
-            nav:goTo(travelTo,nil,function ()
-                MINING.scanDig("Up")
-            end)
+        -- Move one block at a time so unloading never runs in a nav callback.
+        local scan_direction = nav.current_coord.y == HOLE_BOTTOM and "Down" or "Up"
+        for _, axis in ipairs({"x", "z"}) do
+            while nav.current_coord[axis] ~= travelTo[axis] do
+                checkInventory()
+                local step = copyVector(nav.current_coord)
+                step[axis] = step[axis] + (travelTo[axis] > step[axis] and 1 or -1)
+                nav:goTo(step)
+                if not nav.current_coord:equals(step) then
+                    error("Unable to reach next mining position")
+                end
+                MINING.scanDig(scan_direction)
+                checkInventory()
+            end
         end
+        nav:goTo(travelTo)
 
         doPokehole()
         holesSinceLastUnload = holesSinceLastUnload + 1
         pokehole_map:nextHole()
-        if holesSinceLastUnload > HOLES_BETWEEN_UNLOADS and nav.current_coord.y ~= HOLE_BOTTOM then
+        if STORAGE.hasStorage() then
+            if holesSinceLastUnload >= math.max(1, HOLES_BETWEEN_UNLOADS) then
+                holesSinceLastUnload = 0
+                MINING.purgeInventory()
+                if not carried_storage.unload(true) then returnAndEmpty() end
+            end
+        elseif holesSinceLastUnload > HOLES_BETWEEN_UNLOADS and nav.current_coord.y ~= HOLE_BOTTOM then
             holesSinceLastUnload = 0
             MINING.purgeInventory()
             returnAndEmpty()

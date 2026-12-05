@@ -1,5 +1,7 @@
 --A collection of mining focused functions to import
 
+local STORAGE = require("squid/turtle/storage")
+
 local FILTERS = {
     default = {
         mode = "blacklist",
@@ -116,7 +118,7 @@ local function purgeInventory()
     local first_slot
     for slot = 1,16 do
         local item_data = turtle.getItemDetail(slot, true)
-        if item_data and not shouldKeep(item_data) then
+        if item_data and not STORAGE.isStorage(item_data) and not shouldKeep(item_data) then
             if not first_slot then
                 first_slot = slot
             end
