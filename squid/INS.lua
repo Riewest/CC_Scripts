@@ -332,8 +332,8 @@ end
 
 function INS:move(moveFunc, digFunc, coordKey, coordChange, distance, action)
     distance = distance or 1
+    local success = false
     for m = 1, distance do
-        local success = false
         for attempt = 1, 10 do
             if moveFunc() then
                 self.current_coord[coordKey] = self.current_coord[coordKey] + coordChange
@@ -444,6 +444,34 @@ function INS:goTo(coord, direction, action)
     direction = direction or self.direction
     self:turnDir(direction)
     return true
+end
+
+function INS:getLeftDirection(dir)
+    dir = dir or self.direction
+    return (dir + 3) % 4
+end
+
+function INS:getRightDirection(dir)
+    dir = dir or self.direction
+    return (dir + 1) % 4
+end
+
+function INS:getSurroundingCoords()
+    local coords = {}
+    coords.north = vector.new(self.current_coord.x, self.current_coord.y, self.current_coord.z - 1)
+    coords.east = vector.new(self.current_coord.x + 1, self.current_coord.y, self.current_coord.z)
+    coords.south = vector.new(self.current_coord.x, self.current_coord.y, self.current_coord.z + 1)
+    coords.west = vector.new(self.current_coord.x - 1, self.current_coord.y, self.current_coord.z)
+    coords.up = vector.new(self.current_coord.x, self.current_coord.y + 1, self.current_coord.z)
+    coords.down = vector.new(self.current_coord.x, self.current_coord.y - 1, self.current_coord.z)
+
+    local facing = self.direction % 4
+    coords.front = coords[DirectionLookup[facing]:lower()]
+    coords.right = coords[DirectionLookup[(facing + 1) % 4]:lower()]
+    coords.back = coords[DirectionLookup[(facing + 2) % 4]:lower()]
+    coords.left = coords[DirectionLookup[(facing + 3) % 4]:lower()]
+
+    return coords
 end
 
 function INS:getDirMod(dir)
