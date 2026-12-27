@@ -243,7 +243,7 @@ local function loadINS()
 end
 
 local function reverseDirection(d)
-    return (d + 2 % 4)
+    return (d + 2) % 4
 end
 
 -- Define class
